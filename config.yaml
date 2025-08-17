@@ -1,0 +1,14 @@
+data:
+  root: data
+  img_size: 224
+  num_workers: 4
+  augment: True
+  samples: 100
+
+train:
+  model_name: "convnext_tiny"
+  output_dir: outputs
+  batch_size: 32
+  epochs: 5
+  lr: 3.0e-4
+  seed: 42

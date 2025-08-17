@@ -1,0 +1,13 @@
+name: openvino
+channels:
+  - conda-forge
+dependencies:
+  - matplotlib
+  - python=3.12
+  - pytorch
+  - pyyaml
+  - scikit-learn
+  - tensorboard
+  - timm
+  - torchcam
+  - torchvision
