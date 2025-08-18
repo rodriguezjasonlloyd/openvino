@@ -1,9 +1,4 @@
-import yaml
-
-from model.train import train_main
+from model.train import train
 
 if __name__ == "__main__":
-    with open("config.yaml", "r") as f:
-        cfg = yaml.safe_load(f)
-
-    train_main(cfg)
+    train()
