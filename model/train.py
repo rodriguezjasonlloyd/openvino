@@ -1,13 +1,15 @@
 import math
 import os
+import random
 from typing import Any, Dict, List
 
 import matplotlib
 import matplotlib.pyplot as plt
+import numpy as np
+import openvino as ov
 import timm
 import torch
-import torch.nn as nn
-import torch.optim as optim
+from openvino import serialize
 from sklearn.metrics import (
     accuracy_score,
     confusion_matrix,
@@ -16,55 +18,40 @@ from sklearn.metrics import (
     recall_score,
 )
 from torch.amp import GradScaler, autocast
+from torch.nn import CrossEntropyLoss, Module
+from torch.optim import AdamW, Optimizer
 from torch.optim.lr_scheduler import LambdaLR
 from torch.utils.tensorboard import SummaryWriter
 from tqdm import tqdm
 
-from model.data import get_dataloaders
+from model.config import OUTPUT_DIR, load_cfg
+from model.data import get_class_names, get_dataloaders
 
 matplotlib.use("Agg")
 
 
-def set_seed(seed: int) -> None:
-    torch.manual_seed(seed)
-    torch.cuda.manual_seed_all(seed)
-
-
-def build_model(
-    model_name: str, num_classes: int = 2, pretrained: bool = True
-) -> nn.Module:
-    return timm.create_model(model_name, pretrained=pretrained, num_classes=num_classes)
-
-
-def cosine_with_warmup(
-    optimizer: optim.Optimizer, warmup_epochs: int, total_epochs: int
-):
+def cosine_with_warmup(optimizer: Optimizer, warmup_epochs: int, total_epochs: int):
     def lr_lambda(epoch: int):
         if epoch < warmup_epochs:
             return float(epoch + 1) / float(max(1, warmup_epochs))
+
         t = (epoch - warmup_epochs) / float(max(1, total_epochs - warmup_epochs))
+
         return 0.5 * (1.0 + math.cos(math.pi * t))
 
     return LambdaLR(optimizer, lr_lambda)
 
 
 def save_checkpoint(
-    model: nn.Module, out_dir: str, name: str, meta: Dict[str, Any]
+    model: Module, out_dir: str, name: str, meta: Dict[str, Any]
 ) -> None:
-    ckpt_dir = os.path.join(out_dir, "checkpoints")
-    os.makedirs(ckpt_dir, exist_ok=True)
-    path = os.path.join(ckpt_dir, f"{name}.pt")
-    torch.save({"state_dict": model.state_dict(), "meta": meta}, path)
+    torch.save(
+        {"state_dict": model.state_dict(), "meta": meta},
+        os.path.join(OUTPUT_DIR, f"{name}.pt"),
+    )
 
 
-def _inv_normalize_batch(x: torch.Tensor) -> torch.Tensor:
-    mean = torch.tensor([0.485, 0.456, 0.406], device=x.device).view(1, 3, 1, 1)
-    std = torch.tensor([0.229, 0.224, 0.225], device=x.device).view(1, 3, 1, 1)
-    y = x * std + mean
-    return torch.clamp(y, 0.0, 1.0)
-
-
-def _confusion_matrix_figure(
+def confusion_matrix_figure(
     y_true: List[int], y_pred: List[int], class_names: List[str]
 ):
     labels = list(range(len(class_names)))
@@ -80,6 +67,7 @@ def _confusion_matrix_figure(
     ax.set_yticklabels(class_names)
 
     thresh = cm.max() / 2.0 if cm.size else 0.0
+
     for i in range(cm.shape[0]):
         for j in range(cm.shape[1]):
             ax.text(
@@ -90,58 +78,58 @@ def _confusion_matrix_figure(
                 va="center",
                 color="white" if cm[i, j] > thresh else "black",
             )
+
     fig.colorbar(im, ax=ax)
     fig.tight_layout()
+
     return fig
 
 
-def train_main(cfg: Dict) -> None:
-    out_dir = cfg["train"]["output_dir"]
-    os.makedirs(out_dir, exist_ok=True)
+def train() -> None:
+    cfg = load_cfg()
 
-    epochs = int(cfg["train"]["epochs"])
-    lr = float(cfg["train"]["lr"])
-    seed = int(cfg["train"].get("seed", 42))
-    warmup_epochs = int(cfg["train"].get("warmup_epochs", 3))
-    patience = int(cfg["train"].get("patience", 5))
-    weight_decay = float(cfg["train"].get("weight_decay", 1e-4))
-    num_classes = int(cfg["train"].get("num_classes", 2))
-    model_name = cfg["train"].get("model_name", "convnext_tiny")
+    torch.manual_seed(cfg.train.seed)
+    random.seed(cfg.train.seed)
+    np.random.seed(cfg.train.seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(cfg.train.seed)
 
-    set_seed(seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    train_loader, val_loader = get_dataloaders()
+    class_names = get_class_names()
 
-    train_loader, val_loader, class_names = get_dataloaders(cfg)
-
-    model = build_model(model_name=model_name, num_classes=num_classes, pretrained=True)
+    model = timm.create_model(
+        cfg.model.name, cfg.model.pretrained, num_classes=len(class_names)
+    )
     model.to(device)
 
-    optimizer = optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
-    scheduler = cosine_with_warmup(
-        optimizer, warmup_epochs=warmup_epochs, total_epochs=epochs
+    optimizer = AdamW(
+        model.parameters(), cfg.train.lr, weight_decay=cfg.train.weight_decay
     )
-    criterion = nn.CrossEntropyLoss()
+    scheduler = cosine_with_warmup(optimizer, cfg.train.warmup_epochs, cfg.train.epochs)
+    criterion = CrossEntropyLoss()
     scaler = GradScaler(enabled=torch.cuda.is_available())
-    writer = SummaryWriter(log_dir=os.path.join(out_dir, "tensorboard"))
+    writer = SummaryWriter(os.path.join(OUTPUT_DIR, "tensorboard"))
 
-    best_loss = float("inf")
-    patience_left = patience
+    best_acc = 0.0
 
-    for epoch in range(epochs):
+    for epoch in range(cfg.train.epochs):
         model.train()
         train_loss_sum, train_correct, total = 0.0, 0, 0
 
         for imgs, labels in tqdm(
-            train_loader, desc=f"Epoch {epoch + 1}/{epochs} [train]"
+            train_loader, desc=f"Epoch {epoch + 1}/{cfg.train.epochs} [train]"
         ):
             imgs, labels = imgs.to(device), labels.to(device)
-            optimizer.zero_grad(set_to_none=True)
+            optimizer.zero_grad()
+
             with autocast(
-                device_type="cuda" if device.type == "cuda" else "cpu",
+                "cuda" if device.type == "cuda" else "cpu",
                 enabled=torch.cuda.is_available(),
             ):
                 logits = model(imgs)
                 loss = criterion(logits, labels)
+
             scaler.scale(loss).backward()
             scaler.step(optimizer)
             scaler.update()
@@ -155,13 +143,14 @@ def train_main(cfg: Dict) -> None:
         train_acc = train_correct / max(1, total)
 
         model.eval()
+
         val_loss_sum, val_correct, val_total = 0.0, 0, 0
         all_labels: List[int] = []
         all_preds: List[int] = []
 
         with torch.no_grad():
             for imgs, labels in tqdm(
-                val_loader, desc=f"Epoch {epoch + 1}/{epochs} [val]"
+                val_loader, desc=f"Epoch {epoch + 1}/{cfg.train.epochs} [val]"
             ):
                 imgs, labels = imgs.to(device), labels.to(device)
                 logits = model(imgs)
@@ -200,27 +189,38 @@ def train_main(cfg: Dict) -> None:
 
         writer.add_scalar("Learning Rate", lr_now, epoch)
 
-        fig = _confusion_matrix_figure(all_labels, all_preds, class_names)
-        writer.add_figure("Confusion Matrix", fig, epoch)
-        plt.close(fig)
+        if val_acc > best_acc:
+            best_acc = val_acc
 
-        meta = {
-            "epoch": epoch,
-            "val_loss": val_loss,
-            "val_acc": val_acc,
-            "classes": class_names,
-        }
+            torch.save(
+                {
+                    "state_dict": model.state_dict(),
+                    "meta": {
+                        "epoch": epoch + 1,
+                        "val_acc": val_acc,
+                        "val_loss": val_loss,
+                    },
+                },
+                os.path.join(OUTPUT_DIR, "best_model.pt"),
+            )
 
-        save_checkpoint(model, out_dir, "last", meta)
-
-        if val_loss < best_loss:
-            best_loss = val_loss
-            save_checkpoint(model, out_dir, "best", meta)
-            patience_left = patience
-        else:
-            patience_left -= 1
-
-        if patience_left <= 0:
-            break
+        cm_fig = confusion_matrix_figure(all_labels, all_preds, class_names)
+        writer.add_figure("Confusion Matrix", cm_fig, epoch)
+        plt.close(cm_fig)
 
     writer.close()
+
+    best_model_ckpt = torch.load(os.path.join(OUTPUT_DIR, "best_model.pt"), "cpu")
+    state = best_model_ckpt.get("state_dict", best_model_ckpt)
+
+    ov_model_torch = timm.create_model(cfg.model.name, num_classes=len(class_names))
+    ov_model_torch.load_state_dict(state)
+    ov_model_torch.eval()
+
+    example = torch.randn(1, 3, cfg.data.img_size, cfg.data.img_size)
+    ov_model = ov.convert_model(ov_model_torch, example_input=(example,))
+
+    best_model_ov = os.path.join(OUTPUT_DIR, "best_model_ov.xml")
+    serialize(ov_model, best_model_ov)
+
+    print(f"Wrote OpenVINO IR -> {best_model_ov}")
