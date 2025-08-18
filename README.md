@@ -1,4 +1,4 @@
-# OpenVino Image Classifier with XAI
+# OpenVINO Image Classifier with XAI
 
 A PyTorch-based image classifier for detecting PCOS vs normal images, with integrated Explainable AI (GradCAM) visualizations.
 
@@ -18,21 +18,17 @@ mamba env create -f environment.yaml
 mamba activate openvino
 ```
 
----
+**To update the environment** (e.g., after modifying `environment.yaml`):
 
-## Dataset Structure
+```bash
+# Using conda
+conda env update -f environment.yaml --prune
 
-```
-data/
-├── train/
-│   ├── normal/
-│   └── pcos/
-└── test/
-    ├── normal/
-    └── pcos/
+# OR using mamba
+mamba env update -f environment.yaml --prune
 ```
 
-Images should be organized by class folders.
+> The `--prune` flag removes dependencies no longer required from the environment.
 
 ---
 
@@ -43,9 +39,9 @@ python -m scripts.train
 ```
 
 **Configuration:**
-Edit your `config.yaml` to adjust training parameters like epochs, batch size, learning rate, and model name.
+Edit `config.yaml` to adjust training parameters such as epochs, batch size, learning rate, and model name.
 
-- Outputs: `outputs/checkpoints/best.pt`, tensorboard logs, confusion matrices.
+- Outputs: `outputs/best_model.pt`, checkpoints, TensorBoard logs, confusion matrices.
 - Early stopping based on validation loss is implemented.
 
 ---
@@ -60,19 +56,34 @@ Open [http://localhost:6006](http://localhost:6006) in your browser to inspect t
 
 ---
 
+## Exploratory Data Analysis (EDA)
+
+```bash
+python -m scripts.eda
+```
+
+- Prints dataset statistics (classes, batches).
+- Saves a visualization of a sample batch to `outputs/sample_batch.png`.
+
+---
+
 ## Explain Predictions (XAI)
 
 ```bash
-python -m scripts.explain <image_path> [--ckpt PATH] [--model MODEL_NAME] [--out OUT_DIR]
+python -m scripts.explain <image_path>
 ```
 
-**Example:**
+- Generates GradCAM overlay images highlighting class-relevant regions.
+- Saves results to `outputs/`.
+- Prints predicted class and confidence.
+
+---
+
+## Benchmark PyTorch vs OpenVINO
 
 ```bash
-python -m scripts.explain data/test/pcos/713.jpg --ckpt outputs/checkpoints/best.pt --model convnext_tiny
+python -m scripts.compare
 ```
 
-- Generates GradCAM overlay images in the output directory.
-- Prints predicted class, confidence, and raw logits.
-- Default output directory: `outputs/explain`.
-- ckpt and model args are optional
+- Benchmarks inference speed of the PyTorch model vs the converted OpenVINO model.
+- Reports average inference time in milliseconds.
