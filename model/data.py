@@ -1,19 +1,19 @@
 import os
-from typing import Dict, List, Tuple
+from typing import List, Tuple
 
 import torch
 from torch.utils.data import DataLoader, Subset
-from torchvision import datasets, transforms
+from torchvision import transforms
+from torchvision.datasets import ImageFolder
 
-IMAGENET_MEAN = [0.485, 0.456, 0.406]
-IMAGENET_STD = [0.229, 0.224, 0.225]
+from model.config import IMAGENET_MEAN, IMAGENET_STD, load_cfg
 
 
 def build_transforms(
     img_size: int, augment: bool
 ) -> Tuple[transforms.Compose, transforms.Compose]:
     if augment:
-        train_tf = transforms.Compose(
+        train_transforms = transforms.Compose(
             [
                 transforms.Resize(int(img_size * 1.14)),
                 transforms.RandomResizedCrop(
@@ -28,7 +28,7 @@ def build_transforms(
             ]
         )
     else:
-        train_tf = transforms.Compose(
+        train_transforms = transforms.Compose(
             [
                 transforms.Resize((img_size, img_size)),
                 transforms.ToTensor(),
@@ -36,7 +36,7 @@ def build_transforms(
             ]
         )
 
-    val_tf = transforms.Compose(
+    val_transforms = transforms.Compose(
         [
             transforms.Resize(int(img_size * 1.14)),
             transforms.CenterCrop(img_size),
@@ -45,52 +45,67 @@ def build_transforms(
         ]
     )
 
-    return train_tf, val_tf
+    return train_transforms, val_transforms
 
 
-def get_dataloaders(cfg: Dict) -> Tuple[DataLoader, DataLoader, List[str]]:
-    root = cfg["data"]["root"]
-    train_dir = os.path.join(root, "train")
-    val_dir = os.path.join(root, "test")
+def get_class_names() -> List[str]:
+    cfg = load_cfg()
 
-    if not os.path.isdir(train_dir):
-        raise FileNotFoundError(f"Missing train dir: {train_dir}")
-    if not os.path.isdir(val_dir):
-        raise FileNotFoundError(f"Missing test dir: {val_dir}")
+    if not os.path.isdir(cfg.data.root):
+        raise FileNotFoundError(f"Missing dataset root: {cfg.data.root}")
 
-    img_size = int(cfg["data"]["img_size"])
-    num_workers = int(cfg["data"].get("num_workers", 4))
-    augment = bool(cfg["data"].get("augment", False))
-    batch_size = int(cfg["train"]["batch_size"])
+    train_transforms, val_transforms = build_transforms(
+        cfg.data.img_size, cfg.data.augment
+    )
 
-    train_tf, val_tf = build_transforms(img_size, augment)
+    return ImageFolder(cfg.data.root, train_transforms).classes
 
-    train_ds = datasets.ImageFolder(train_dir, transform=train_tf)
-    val_ds = datasets.ImageFolder(val_dir, transform=val_tf)
-    class_names = train_ds.classes
 
-    max_samples = cfg["data"].get("samples")
+def get_dataloaders() -> Tuple[DataLoader, DataLoader]:
+    cfg = load_cfg()
+
+    if not os.path.isdir(cfg.data.root):
+        raise FileNotFoundError(f"Missing dataset root: {cfg.data.root}")
+
+    train_transforms, val_transforms = build_transforms(
+        cfg.data.img_size, cfg.data.augment
+    )
+
+    full_dataset = ImageFolder(cfg.data.root, train_transforms)
+    num_val = int(len(full_dataset) * cfg.data.val_split)
+
+    train_dataset, val_dataset = torch.utils.data.random_split(
+        full_dataset, [len(full_dataset) - num_val, num_val]
+    )
+
+    val_dataset.dataset.transform = val_transforms
+
+    max_samples = cfg.data.samples
 
     if max_samples is not None:
-        train_ds = Subset(train_ds, list(range(min(max_samples, len(train_ds)))))
-        val_ds = Subset(val_ds, list(range(min(max_samples, len(val_ds)))))
+        train_dataset = Subset(
+            train_dataset, list(range(min(max_samples, len(train_dataset))))
+        )
+        val_dataset = Subset(
+            val_dataset, list(range(min(max_samples, len(val_dataset))))
+        )
 
     train_loader = DataLoader(
-        train_ds,
-        batch_size=batch_size,
+        train_dataset,
+        batch_size=cfg.train.batch_size,
         shuffle=True,
-        num_workers=num_workers,
+        num_workers=cfg.data.num_workers,
         pin_memory=torch.cuda.is_available(),
         drop_last=False,
     )
 
     val_loader = DataLoader(
-        val_ds,
-        batch_size=batch_size,
+        val_dataset,
+        batch_size=cfg.train.batch_size,
         shuffle=False,
-        num_workers=num_workers,
+        num_workers=cfg.data.num_workers,
         pin_memory=torch.cuda.is_available(),
         drop_last=False,
     )
 
-    return train_loader, val_loader, class_names
+    return train_loader, val_loader
