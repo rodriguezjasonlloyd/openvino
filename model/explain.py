@@ -73,7 +73,6 @@ def explain(img_path):
 
     result = Image.fromarray(superimposed)
 
-    print(len(class_names), pred_class)
     out_path = os.path.join(
         OUTPUT_DIR,
         f"{os.path.splitext(os.path.basename(img_path))[0]}_{class_names[pred_class]}_{probs[0, pred_class]:.2f}.png",
