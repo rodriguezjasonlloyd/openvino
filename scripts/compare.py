@@ -45,10 +45,10 @@ def benchmark_openvino(compiled_model, example: np.ndarray, runs: int = 50):
 
 def main():
     cfg = load_cfg()
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = torch.device("cpu")
 
     ckpt_path = os.path.join(OUTPUT_DIR, "best_model.pt")
-    state = torch.load(ckpt_path, device)
+    state = torch.load(ckpt_path, "cpu")
     model = timm.create_model(cfg.model.name, num_classes=len(get_class_names()))
     model.load_state_dict(state["state_dict"])
     model.to(device)
@@ -57,13 +57,13 @@ def main():
     ov_path = os.path.join(OUTPUT_DIR, "best_model_ov.xml")
     compiled_model = core.compile_model(ov_path, "CPU")
 
-    example = torch.randn(1, 3, cfg.data.img_size, cfg.data.img_size)
+    example = torch.randn(1, 3, cfg.data.img_size, cfg.data.img_size, device=device)
 
     pt_time = benchmark_pytorch(model, example, device)
-    ov_time = benchmark_openvino(compiled_model, example.numpy())
+    ov_time = benchmark_openvino(compiled_model, example.cpu().numpy())
 
-    print(f"PyTorch Model Inference Time: {pt_time * 1000:.2f} ms")
-    print(f"OpenVINO Converted Model Inference Time: {ov_time * 1000:.2f} ms")
+    print(f"PyTorch Model Inference Time (CPU): {pt_time * 1000:.2f} ms")
+    print(f"OpenVINO Converted Model Inference Time (CPU): {ov_time * 1000:.2f} ms")
 
 
 if __name__ == "__main__":
