@@ -74,21 +74,21 @@ def get_dataloaders() -> Tuple[DataLoader, DataLoader]:
     full_dataset = ImageFolder(cfg.data.root, train_transforms)
     num_val = int(len(full_dataset) * cfg.data.val_split)
 
-    train_dataset, val_dataset = torch.utils.data.random_split(
-        full_dataset, [len(full_dataset) - num_val, num_val]
+    train_split, val_split = torch.utils.data.random_split(
+        range(len(full_dataset)), [len(full_dataset) - num_val, num_val]
     )
 
-    val_dataset.dataset.transform = val_transforms
+    train_indices = train_split.indices
+    val_indices = val_split.indices
 
     max_samples = cfg.data.samples
 
     if max_samples is not None:
-        train_dataset = Subset(
-            train_dataset, list(range(min(max_samples, len(train_dataset))))
-        )
-        val_dataset = Subset(
-            val_dataset, list(range(min(max_samples, len(val_dataset))))
-        )
+        train_indices = train_indices[:max_samples]
+        val_indices = val_indices[:max_samples]
+
+    train_dataset = Subset(ImageFolder(cfg.data.root, train_transforms), train_indices)
+    val_dataset = Subset(ImageFolder(cfg.data.root, val_transforms), val_indices)
 
     train_loader = DataLoader(
         train_dataset,
